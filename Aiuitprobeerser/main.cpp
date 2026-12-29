@@ -113,7 +113,7 @@ const SeinDef SEINEN[] PROGMEM={
 // gelden wat eerder vanaf de PC in de EEPROM is gezet.
 const uint8_t CONFIG_VERSIE = 1;
 
-// Pin van de bezetmelder per blok (LOW = bezet). -1 = nog niet bekend.
+// Pin van de bezetmelder per blok (zie MELDER_BEZET). -1 = nog niet bekend.
 // Bruikbaar: 22 t/m 40 en A1 t/m A13. Bloknummers staan in Plattegrond_ingevuld.drawio.
 const int8_t STANDAARD_BLOKPIN[AANTAL_BLOKKEN] = {
   /* 1- 7*/ -1, -1, -1, -1, -1, -1, -1,
@@ -128,8 +128,10 @@ const uint8_t MELDPINNEN[] = {22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34
                               A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13};
 const uint8_t AANTAL_MELDPINNEN = sizeof(MELDPINNEN);
 
-const uint16_t BEZET_NA_MS = 30;    // zo lang moet een melder "bezet" zijn
-const uint16_t VRIJ_NA_MS = 1000;   // zo lang "vrij"; vangt slecht contact op
+// Stroomdetectie: trekt het blok stroom, dan staat de pin op 5V en is het blok bezet.
+// Geen stroom = meteen vrij. Er zit geen vertraging in.
+const uint8_t MELDER_BEZET = HIGH;
+
 const uint32_t STILSTAAND_MS = 60000; // staat een trein langer in een blok, dan krijgt een andere voorrang
 
 const bool ZOEMER_AAN = true;
@@ -175,8 +177,7 @@ void standaardConfig() {
 }
 
 // ---------------------------------------------------------------- melders en seinen
-uint8_t meldStand[AANTAL_MELDPINNEN];    // gefilterd, 1 = bezet
-uint32_t meldTijd[AANTAL_MELDPINNEN];    // laatste moment dat ruw == gefilterd
+uint8_t meldStand[AANTAL_MELDPINNEN];    // 1 = bezet
 uint8_t blokStand[AANTAL_BLOKKEN + 1];   // 0 vrij, 1 bezet, 2 onbekend
 uint32_t blokSinds[AANTAL_BLOKKEN + 1];
 
@@ -230,14 +231,11 @@ void werkBlokkenBij() {
 }
 
 void leesMelders() {
-  uint32_t nu = millis();
   for (uint8_t i = 0; i < AANTAL_MELDPINNEN; i++) {
-    uint8_t ruw = digitalRead(MELDPINNEN[i]) == LOW;
-    if (ruw == meldStand[i]) { meldTijd[i] = nu; continue; }
-    if (nu - meldTijd[i] < (ruw ? BEZET_NA_MS : VRIJ_NA_MS)) continue;
-    meldStand[i] = ruw;
-    meldTijd[i] = nu;
-    meld('N', MELDPINNEN[i], ruw);
+    uint8_t bezet = digitalRead(MELDPINNEN[i]) == MELDER_BEZET;
+    if (bezet == meldStand[i]) continue;
+    meldStand[i] = bezet;
+    meld('N', MELDPINNEN[i], bezet);
     if (ZOEMER_AAN) tone(ZOEMER_PIN, 2000, 120);
   }
   werkBlokkenBij();
@@ -435,10 +433,7 @@ void setup() {
 
   for (uint8_t i = 0; i < AANTAL_MELDPINNEN; i++) pinMode(MELDPINNEN[i], INPUT_PULLUP);
   delay(5);
-  for (uint8_t i = 0; i < AANTAL_MELDPINNEN; i++) {
-    meldStand[i] = digitalRead(MELDPINNEN[i]) == LOW;
-    meldTijd[i] = millis();
-  }
+  for (uint8_t i = 0; i < AANTAL_MELDPINNEN; i++) meldStand[i] = digitalRead(MELDPINNEN[i]) == MELDER_BEZET;
   for (uint8_t b = 1; b <= AANTAL_BLOKKEN; b++) blokStand[b] = 2;
   werkWisselsBij();
   werkBlokkenBij();
