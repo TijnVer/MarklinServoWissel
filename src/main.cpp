@@ -15,9 +15,9 @@
 #include <Adafruit_PWMServoDriver.h>
 
 // >>> BAANTABELLEN (gemaakt door bron/gen.py, niet met de hand wijzigen)
-const uint8_t AANTAL_BLOKKEN=28, AANTAL_SEINEN=36, AANTAL_LASSEN=31, EINDE=255;
+const uint8_t AANTAL_BLOKKEN=28, AANTAL_SEINEN=36, AANTAL_LASSEN=30, EINDE=255;
 // blokken aan weerszijden van elke las
-const uint8_t LAS[][2] PROGMEM={{1,4},{2,5},{3,6},{1,15},{2,15},{3,12},{14,15},{15,16},{16,21},{16,17},{17,19},{17,22},{17,23},{19,24},{19,25},{19,26},{20,27},{20,28},{18,19},{18,20},{13,18},{13,14},{4,7},{6,8},{5,9},{7,11},{8,10},{9,10},{10,11},{11,12},{10,13}};
+const uint8_t LAS[][2] PROGMEM={{1,4},{2,5},{3,6},{1,15},{2,15},{3,12},{14,15},{15,16},{16,21},{16,17},{17,19},{17,22},{17,23},{19,24},{19,25},{19,26},{20,27},{20,28},{18,19},{18,20},{13,18},{13,14},{4,7},{6,8},{5,9},{7,10},{8,10},{9,10},{10,12},{10,13}};
 // blok, las a, las b, wissels die meetellen (bitmasker), stand daarvan (1=afbuigend)
 struct Pad{uint8_t blok,a,b;uint16_t masker,stand;};
 const Pad PADEN[] PROGMEM={
@@ -30,14 +30,13 @@ const Pad PADEN[] PROGMEM={
  {7,22,25,0x0000,0x0000},
  {8,23,26,0x0000,0x0000},
  {9,24,27,0x0000,0x0000},
- {10,26,28,0x0004,0x0000},
- {10,27,30,0x0002,0x0000},
- {10,26,30,0x0006,0x0006},
- {11,28,29,0x0001,0x0000},
- {11,25,29,0x0001,0x0001},
- {12,29,5,0x0000,0x0000},
- {13,30,21,0x0008,0x0000},
- {13,30,20,0x0008,0x0008},
+ {10,26,28,0x0005,0x0000},
+ {10,27,29,0x0002,0x0000},
+ {10,26,29,0x0006,0x0006},
+ {10,25,28,0x0001,0x0001},
+ {12,28,5,0x0000,0x0000},
+ {13,29,21,0x0008,0x0000},
+ {13,29,20,0x0008,0x0008},
  {14,21,6,0x0000,0x0000},
  {15,3,7,0x0020,0x0000},
  {15,4,7,0x0060,0x0020},
@@ -64,7 +63,7 @@ const Pad PADEN[] PROGMEM={
  {26,15,255,0x0000,0x0000},
  {27,16,255,0x0000,0x0000},
  {28,17,255,0x0000,0x0000}};
-const uint8_t AANTAL_PADEN=43;
+const uint8_t AANTAL_PADEN=42;
 // blok waarin de trein voor het sein staat, las, 1=sein staat IN het blok (trein kwam binnen via las)
 struct SeinDef{uint8_t blok,las,binnen;};
 const SeinDef SEINEN[] PROGMEM={
@@ -83,8 +82,8 @@ const SeinDef SEINEN[] PROGMEM={
  {7,25,0},
  {8,26,0},
  {9,27,0},
- {12,29,0},
- {13,30,0},
+ {12,28,0},
+ {13,29,0},
  {2,4,0},
  {3,5,0},
  {12,5,0},
@@ -92,7 +91,7 @@ const SeinDef SEINEN[] PROGMEM={
  {14,6,0},
  {16,7,0},
  {16,7,1},
- {13,30,1},
+ {13,29,1},
  {18,20,0},
  {18,20,1},
  {14,21,0},
@@ -114,6 +113,7 @@ const SeinDef SEINEN[] PROGMEM={
 const uint8_t CONFIG_VERSIE = 1;
 
 // Pin van de bezetmelder per blok (zie MELDER_BEZET). -1 = nog niet bekend.
+// Blok 11 is vervallen (hoort nu bij blok 10): laat die op -1.
 // Bruikbaar: 22 t/m 40 en A1 t/m A13. Bloknummers staan in Plattegrond_ingevuld.drawio.
 const int8_t STANDAARD_BLOKPIN[AANTAL_BLOKKEN] = {
   /* 1- 7*/ -1, -1, -1, -1, -1, -1, -1,
@@ -381,7 +381,7 @@ void voerUit(char *regel) {
   switch (regel[0]) {
     case '?': stuurOverzicht(); return;
     case 'P': {
-      if (a < 1 || a > AANTAL_BLOKKEN) return;
+      if (a < 1 || a > AANTAL_BLOKKEN || a == 11) return;   // 11 is vervallen
       bool goed = b == -1;
       for (uint8_t i = 0; i < AANTAL_MELDPINNEN; i++) if (MELDPINNEN[i] == b) goed = true;
       if (!goed) return;
@@ -424,6 +424,13 @@ void setup() {
 
   EEPROM.get(CONFIG_ADRES, config);
   if (config.kenmerk != KENMERK || config.versie != CONFIG_VERSIE) standaardConfig();
+
+  // Blok 11 is opgegaan in blok 10: neem een eerder gekoppelde pin mee.
+  if (config.blokPin[10] != -1) {
+    if (config.blokPin[9] == -1) config.blokPin[9] = config.blokPin[10];
+    config.blokPin[10] = -1;
+    EEPROM.put(CONFIG_ADRES, config);
+  }
 
   servoPrint.begin();
   servoPrint.setPWMFreq(50);
