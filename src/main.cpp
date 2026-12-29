@@ -6,7 +6,7 @@
   Seriele lijn, 115200 baud, een regel per bericht:
    Mega -> PC:  H versie | B blok 0/1/2(onbekend) | W servo 0(recht)/1(afbuigend)/2(loopt)
                 Z sein 0(rood)/1(geel)/2(groen) | V sein 0/1 (vastgezet op rood)
-                N pin 0/1 (ruwe melder) | C blok pin | O bits (omgekeerd) | K (overzicht klaar)
+                N pin 0/1 (melder) | M pin procent (deel van de tijd stroom) | C blok pin | O bits (omgekeerd) | K (overzicht klaar)
    PC -> Mega:  ? | P blok pin | I servo 0/1 (13 = d48/d52 verwisseld) | R sein 0/1 | D (standaard)
 */
 #include <Arduino.h>
@@ -128,18 +128,15 @@ const uint8_t MELDPINNEN[] = {22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34
                               A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13};
 const uint8_t AANTAL_MELDPINNEN = sizeof(MELDPINNEN);
 
-// Stroomdetectie: trekt het blok stroom, dan staat de pin op 5V en is het blok bezet.
-// Geen stroom = vrij. Het blok wordt niet extra vastgehouden.
-const uint8_t MELDER_BEZET = HIGH;
+// Okkie8 (Arcomora): trekt het blok stroom, dan trekt de okkie de pin naar 0V. Zonder stroom houdt
+// de interne weerstand van de Arduino (INPUT_PULLUP) de pin op 5V. Zet dus geen weerstand naar GND.
+const uint8_t MELDER_BEZET = LOW;
 
-// Storingsfilter: elke ms telt een teller 1 op (stroom) of af (geen stroom), tussen 0 en dit getal.
-// Pas helemaal boven is het blok bezet, pas helemaal onder is het vrij. Korte stoorpulsen vallen
-// zo weg. Hoger = rustiger maar trager (1-250); 1 = geen filter.
-const uint8_t STOORFILTER_MS = 40;
-
-// true: interne weerstand naar 5V aan (zoals altijd). Zet op false als je zelf bij elke
-// meldpin een weerstand van 10k naar GND hebt geplaatst.
-const bool MELDER_PULLUP = true;
+// Digitale rijstroom pulseert. Daarom telt de Arduino per meetvenster hoe vaak er stroom is.
+// Bezet = minstens MELDER_DREMPEL procent van de metingen. Vrij = niet bezet, verder niets.
+// Knippert een leeg blok: drempel hoger. Valt een bezet blok weg: drempel lager.
+const uint8_t MELDER_DREMPEL = 20;    // procent, 1-100
+const uint16_t MEETVENSTER_MS = 100;
 
 const uint32_t STILSTAAND_MS = 60000; // staat een trein langer in een blok, dan krijgt een andere voorrang
 
@@ -187,7 +184,8 @@ void standaardConfig() {
 
 // ---------------------------------------------------------------- melders en seinen
 uint8_t meldStand[AANTAL_MELDPINNEN];    // 1 = bezet
-uint8_t meldTeller[AANTAL_MELDPINNEN];   // storingsfilter
+uint16_t meldTeller[AANTAL_MELDPINNEN];  // metingen met stroom in dit venster
+uint8_t meldProcent[AANTAL_MELDPINNEN], procentVerstuurd[AANTAL_MELDPINNEN];
 uint8_t blokStand[AANTAL_BLOKKEN + 1];   // 0 vrij, 1 bezet, 2 onbekend
 uint32_t blokSinds[AANTAL_BLOKKEN + 1];
 
@@ -204,7 +202,7 @@ void stuurOverzicht() {
   Serial.print(F("H ")); Serial.println(CONFIG_VERSIE);
   for (uint8_t i = 0; i < AANTAL_BLOKKEN; i++) meld('C', i + 1, config.blokPin[i]);
   Serial.print(F("O ")); Serial.println(config.omgekeerd);
-  for (uint8_t i = 0; i < AANTAL_MELDPINNEN; i++) meld('N', MELDPINNEN[i], meldStand[i]);
+  for (uint8_t i = 0; i < AANTAL_MELDPINNEN; i++) { meld('N', MELDPINNEN[i], meldStand[i]); meld('M', MELDPINNEN[i], meldProcent[i]); }
   for (uint8_t i = 0; i < AANTAL_SERVOS; i++) meld('W', i, wisselStand[i]);
   for (uint8_t i = 1; i <= AANTAL_BLOKKEN; i++) meld('B', i, blokStand[i]);
   for (uint8_t i = 0; i < AANTAL_SEINEN; i++) { meld('Z', i + 1, seinBeeld[i]); meld('V', i + 1, seinVast[i]); }
@@ -241,19 +239,30 @@ void werkBlokkenBij() {
 }
 
 void leesMelders() {
-  static uint32_t vorige = 0;
-  uint32_t nu = millis();
-  if (nu == vorige) return;                    // hooguit een meting per ms
-  vorige = nu;
+  static uint32_t begin = 0;
+  static uint16_t metingen = 0;
+  static uint8_t venster = 0;
+  for (uint8_t i = 0; i < AANTAL_MELDPINNEN; i++)
+    if (digitalRead(MELDPINNEN[i]) == MELDER_BEZET) meldTeller[i]++;
+  metingen++;
+  if (millis() - begin < MEETVENSTER_MS) return;
+  begin = millis();
+  bool verstuur = ++venster >= 10;             // percentages hooguit een keer per seconde
+  if (verstuur) venster = 0;
   for (uint8_t i = 0; i < AANTAL_MELDPINNEN; i++) {
-    if (digitalRead(MELDPINNEN[i]) == MELDER_BEZET) { if (meldTeller[i] < STOORFILTER_MS) meldTeller[i]++; }
-    else if (meldTeller[i] > 0) meldTeller[i]--;
-    uint8_t bezet = meldTeller[i] == STOORFILTER_MS ? 1 : meldTeller[i] == 0 ? 0 : meldStand[i];
+    meldProcent[i] = (uint32_t)meldTeller[i] * 100 / metingen;
+    meldTeller[i] = 0;
+    if (verstuur && meldProcent[i] != procentVerstuurd[i]) {
+      procentVerstuurd[i] = meldProcent[i];
+      meld('M', MELDPINNEN[i], meldProcent[i]);
+    }
+    uint8_t bezet = meldProcent[i] >= MELDER_DREMPEL;
     if (bezet == meldStand[i]) continue;
     meldStand[i] = bezet;
     meld('N', MELDPINNEN[i], bezet);
     if (ZOEMER_AAN) tone(ZOEMER_PIN, 2000, 120);
   }
+  metingen = 0;
   werkBlokkenBij();
 }
 
@@ -454,13 +463,10 @@ void setup() {
   for (uint8_t s = 0; s < AANTAL_SEINEN; s++)
     for (uint8_t k = 0; k < 3; k++) schrijfLed(s, k);
 
-  for (uint8_t i = 0; i < AANTAL_MELDPINNEN; i++) pinMode(MELDPINNEN[i], MELDER_PULLUP ? INPUT_PULLUP : INPUT);
+  for (uint8_t i = 0; i < AANTAL_MELDPINNEN; i++) pinMode(MELDPINNEN[i], INPUT_PULLUP);
   delay(5);
-  for (uint8_t i = 0; i < AANTAL_MELDPINNEN; i++) {
-    meldStand[i] = digitalRead(MELDPINNEN[i]) == MELDER_BEZET;
-    meldTeller[i] = meldStand[i] ? STOORFILTER_MS : 0;
-  }
   for (uint8_t b = 1; b <= AANTAL_BLOKKEN; b++) blokStand[b] = 2;
+  for (uint16_t t = 0; t <= MEETVENSTER_MS; t++) { leesMelders(); delay(1); }   // eerste meting
   werkWisselsBij();
   werkBlokkenBij();
   berekenSeinen();
