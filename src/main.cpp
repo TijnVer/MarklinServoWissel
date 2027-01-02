@@ -116,8 +116,8 @@ const SeinDef SEINEN[] PROGMEM={
 const uint8_t CONFIG_VERSIE = 1;
 
 // Pin van de bezetmelder per blok (zie MELDER_BEZET). -1 = nog niet bekend.
-// 10 = d49, 11 = d51, 29 = d50, 15 = d44, 30 = d45.
-// Bruikbaar: 22 t/m 40 en A1 t/m A13. Bloknummers staan in Plattegrond_ingevuld.drawio.
+// 10 = wissel 501, 11 = 503A, 29 = 503B, 15 = 505B, 30 = 505A.
+// Bruikbaar: 2 t/m 19, 22 t/m 40 en A1 t/m A15. Bloknummers staan in Plattegrond_ingevuld.drawio.
 const int8_t STANDAARD_BLOKPIN[AANTAL_BLOKKEN] = {
   /* 1- 7*/ -1, -1, -1, -1, -1, -1, -1,
   /* 8-14*/ -1, -1, -1, -1, -1, -1, -1,
@@ -128,8 +128,10 @@ const int8_t STANDAARD_BLOKPIN[AANTAL_BLOKKEN] = {
 // Bit per servo: 1 = stand "recht" en "afbuigend" omgedraaid. Bit 13: d48 en d52 verwisseld.
 const uint16_t STANDAARD_OMGEKEERD = 0;
 
-const uint8_t MELDPINNEN[] = {22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
-                              A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13};
+// Alle vrije pinnen. Bezet zijn 0/1 (USB), 20/21 (I2C), 41-53 (wisselschakelaars) en A0 (zoemer).
+const uint8_t MELDPINNEN[] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+                              22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+                              A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15};
 const uint8_t AANTAL_MELDPINNEN = sizeof(MELDPINNEN);
 
 // Okkie8 (Arcomora): trekt het blok stroom, dan trekt de okkie de pin naar 0V. Zonder stroom houdt
@@ -142,7 +144,8 @@ const uint8_t MELDER_BEZET = LOW;
 const uint8_t MELDER_DREMPEL = 20;    // procent, 1-100
 const uint16_t MEETVENSTER_MS = 100;
 
-const uint32_t STILSTAAND_MS = 60000; // staat een trein langer in een blok, dan krijgt een andere voorrang
+// Blok zonder gekoppelde melder: true = sein ervoor rood (veilig), false = telt als vrij.
+const bool ONBEKEND_IS_ROOD = true;
 
 const bool ZOEMER_AAN = true;
 const uint8_t ZOEMER_PIN = A0;
@@ -194,11 +197,10 @@ uint8_t meldStand[AANTAL_MELDPINNEN];    // 1 = bezet
 uint16_t meldTeller[AANTAL_MELDPINNEN];  // metingen met stroom in dit venster
 uint8_t meldProcent[AANTAL_MELDPINNEN], procentVerstuurd[AANTAL_MELDPINNEN];
 uint8_t blokStand[AANTAL_BLOKKEN + 1];   // 0 vrij, 1 bezet, 2 onbekend
-uint32_t blokSinds[AANTAL_BLOKKEN + 1];
 
 Adafruit_PWMServoDriver *seinPrint[AANTAL_SEINPRINTEN];
 uint8_t seinBeeld[AANTAL_SEINEN];        // 0 rood, 1 geel, 2 groen
-bool seinVast[AANTAL_SEINEN], seinRecht[AANTAL_SEINEN];
+bool seinVast[AANTAL_SEINEN];
 uint8_t ledNiveau[AANTAL_SEINEN][3];     // 0..FADE_STAPPEN
 
 void meld(char soort, int a, int b) {
@@ -240,7 +242,6 @@ void werkBlokkenBij() {
       if (MELDPINNEN[i] == config.blokPin[b - 1]) s = meldStand[i];
     if (s == blokStand[b]) continue;
     blokStand[b] = s;
-    blokSinds[b] = millis();
     meld('B', b, s);
   }
 }
@@ -313,61 +314,33 @@ uint8_t zoekSein(uint8_t blok, uint8_t las, uint8_t binnen) {
   return GEEN;
 }
 
-// Loopt de weg af tot het volgende sein. Geeft de blokken terug als bitmasker, 0 = moet rood zijn.
-uint32_t zoekRijweg(uint8_t s, uint8_t &volgend) {
+// Loopt de weg af tot het volgende sein. false = sein moet rood zijn.
+bool wegVrij(uint8_t s, uint8_t &volgend) {
   uint8_t b = pgm_read_byte(&SEINEN[s].blok), las = pgm_read_byte(&SEINEN[s].las);
-  uint32_t masker = 0;
   volgend = GEEN;
   if (pgm_read_byte(&SEINEN[s].binnen)) las = volgPad(b, las);
-  if (las == GEEN) return 0;
+  if (las == GEEN) return false;
   for (uint8_t stap = 0; stap < 8; stap++) {
     b = anderBlok(las, b);
-    if (blokStand[b] != 0) return 0;           // bezet of onbekend
-    masker |= 1UL << (b - 1);
+    if (blokStand[b] == 1 || (blokStand[b] == 2 && ONBEKEND_IS_ROOD)) return false;
     volgend = zoekSein(b, las, 1);
-    if (volgend != GEEN) return masker;
+    if (volgend != GEEN) return true;
     las = volgPad(b, las);
-    if (las == GEEN) return 0;                 // wissel ligt verkeerd of loopt
-    if (las == EINDE) return masker;           // kopspoor
+    if (las == GEEN) return false;             // wissel ligt verkeerd of loopt
+    if (las == EINDE) return true;             // kopspoor
     volgend = zoekSein(b, las, 0);
-    if (volgend != GEEN) return masker;
+    if (volgend != GEEN) return true;
   }
-  return 0;
+  return false;
 }
 
-// Rang voor het toewijzen van een rijweg: rijdende trein voor stilstaande, voor lege aanloop.
-uint8_t rang(uint8_t s) {
-  uint8_t b = pgm_read_byte(&SEINEN[s].blok);
-  if (blokStand[b] != 1) return 0;
-  uint8_t r = millis() - blokSinds[b] < STILSTAAND_MS ? 4 : 2;
-  return r + (seinRecht[s] ? 1 : 0);           // wie de rijweg al heeft, houdt hem
-}
-
+// Rood: het stuk tot het volgende sein is niet vrij. Geel: het volgende sein is rood (of kopspoor).
+// Anders groen.
 void berekenSeinen() {
-  static uint32_t rijweg[AANTAL_SEINEN];
-  uint8_t volgend[AANTAL_SEINEN], r[AANTAL_SEINEN];
-  bool open[AANTAL_SEINEN], klaar[AANTAL_SEINEN];
-  uint32_t vergeven = 0;
+  uint8_t volgend[AANTAL_SEINEN];
+  bool open[AANTAL_SEINEN];
   bepaalPadStand();
-  for (uint8_t i = 0; i < AANTAL_SEINEN; i++) {
-    rijweg[i] = zoekRijweg(i, volgend[i]);
-    if (seinVast[i]) rijweg[i] = 0;
-    r[i] = rang(i);
-    open[i] = klaar[i] = false;
-  }
-  for (uint8_t n = 0; n < AANTAL_SEINEN; n++) {
-    uint8_t best = GEEN;
-    for (uint8_t i = 0; i < AANTAL_SEINEN; i++) {
-      if (klaar[i]) continue;
-      if (best == GEEN || r[i] > r[best]) { best = i; continue; }
-      if (r[i] == r[best] && r[i] && (int32_t)(blokSinds[pgm_read_byte(&SEINEN[i].blok)] -
-                                              blokSinds[pgm_read_byte(&SEINEN[best].blok)]) < 0) best = i;
-    }
-    klaar[best] = true;
-    open[best] = rijweg[best] && !(rijweg[best] & vergeven);
-    if (open[best] && r[best]) vergeven |= rijweg[best];
-    seinRecht[best] = open[best] && r[best];
-  }
+  for (uint8_t i = 0; i < AANTAL_SEINEN; i++) open[i] = wegVrij(i, volgend[i]) && !seinVast[i];
   for (uint8_t i = 0; i < AANTAL_SEINEN; i++) {
     uint8_t beeld = !open[i] ? 0 : (volgend[i] != GEEN && open[volgend[i]]) ? 2 : 1;
     if (beeld != seinBeeld[i]) { seinBeeld[i] = beeld; meld('Z', i + 1, beeld); }
